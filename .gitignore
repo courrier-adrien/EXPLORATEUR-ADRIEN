@@ -1,0 +1,15 @@
+venv_build/
+build/
+dist/
+*.zip
+*.spec
+__pycache__/
+version_info.txt
+MODE D'EMPLOI.html
+INDEX/
+ESPACES/
+SAUVEGARDES/
+favoris.txt
+session.json
+sauvegardes.json
+erreurs.log

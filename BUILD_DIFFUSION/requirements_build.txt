@@ -1,0 +1,6 @@
+PySide6-Essentials==6.11.2
+pypdfium2==5.15.2
+xlrd==2.0.2
+pyinstaller==6.22.3
+markdown
+requests
