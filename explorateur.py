@@ -48,7 +48,7 @@ def dossier_app():
 
 
 NOM_APPLI = "EXPLORATEUR ADRIEN"
-VERSION = "1.1"          # à augmenter à chaque build (affichée dans À propos)
+VERSION = "1.2"          # à augmenter à chaque build (affichée dans À propos)
 
 
 def dossier_donnees():
