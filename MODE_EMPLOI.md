@@ -116,7 +116,7 @@ Ne sont pas lus : les PDF scannés (images sans texte), les fichiers protégés 
 - **OUVRIR EN HTML** : affiche un mail .eml dans votre navigateur.
 - **OUVRIR DANS COURRIER ADRIEN** : bouton grisé si ce logiciel n'est pas installé ou si le mail ne vient pas de lui.
 
-## 9. Archives et mots de passe
+## 9. Archives, mots de passe et chiffrage
 
 Ces fonctions utilisent 7-Zip, fourni avec le programme. Si 7-Zip est déjà installé sur votre PC, c'est le vôtre qui est utilisé.
 
