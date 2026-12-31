@@ -12,7 +12,7 @@ Un explorateur de fichiers pour Windows 10 et 11 qui affiche **de 1 à 12 dossie
 
 Gardez le dossier `_internal` à côté de l'exe : le programme en a besoin.
 
-Pour ouvrir ou créer des archives (.zip, .7z, .rar), installez aussi le logiciel gratuit [7-Zip](https://www.7-zip.org/).
+Rien d'autre à installer : [7-Zip](https://www.7-zip.org/), qui sert à ouvrir et créer les archives, est fourni avec le programme.
 
 ## 2. L'écran
 
@@ -118,7 +118,7 @@ Ne sont pas lus : les PDF scannés (images sans texte), les fichiers protégés 
 
 ## 9. Archives et mots de passe
 
-Ces fonctions utilisent 7-Zip.
+Ces fonctions utilisent 7-Zip, fourni avec le programme. Si 7-Zip est déjà installé sur votre PC, c'est le vôtre qui est utilisé.
 
 - **Double-clic** ou **Entrée** sur une archive : extraction directe dans le même dossier.
 - Clic droit, **7-Zip** : ouvrir, extraire, tester, créer une archive.
@@ -167,6 +167,12 @@ Un fichier plus ancien dans A ne remplace jamais un fichier plus récent dans B.
 - **Mettre à jour** : fermez le programme, puis remplacez son dossier par celui du nouveau zip. Vos réglages sont conservés.
 - **Désinstaller** : supprimez le dossier du programme et, si vous voulez, celui des réglages.
 
+## Contact
+
+Vous aimeriez une évolution, ou vous avez rencontré un problème ? Écrivez-moi : [adrienmel@gmail.com](mailto:adrienmel@gmail.com).
+
 ## Licence
 
 Copyright Stéphane Grannec-Besson. Licence PolyForm Noncommercial 1.0.0 : usage commercial interdit.
+
+7-Zip est un logiciel libre, Copyright Igor Pavlov, sous licence GNU LGPL (avec la restriction unRAR pour une partie du code). Sa licence est dans `_internal\7-Zip\License.txt`, son code source sur [7-zip.org](https://www.7-zip.org/).

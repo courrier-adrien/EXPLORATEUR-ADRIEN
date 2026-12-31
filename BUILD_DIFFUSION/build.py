@@ -63,6 +63,11 @@ qt = os.path.join(DIST, "_internal", "PySide6")
 for inutile in ("opengl32sw.dll", "translations", "plugins/tls", "plugins/networkinformation"):
     c = os.path.join(qt, inutile)
     shutil.rmtree(c) if os.path.isdir(c) else os.path.exists(c) and os.remove(c)
+# 7-Zip fourni : celui installé sur ce PC, avec sa licence (LGPL : obligatoire)
+sept = os.path.join(DIST, "_internal", "7-Zip")
+os.makedirs(os.path.join(sept, "Lang"))
+for f in ("7z.exe", "7z.dll", "7zG.exe", "7zFM.exe", "License.txt", "readme.txt", r"Lang\fr.txt"):
+    shutil.copy2(os.path.join(r"C:\Program Files\7-Zip", f), os.path.join(sept, f))
 shutil.copy2(os.path.join(DOCS, "LICENSE"), os.path.join(DIST, "LICENSE.txt"))
 shutil.copy2("MODE D'EMPLOI.html", DIST)
 
@@ -75,6 +80,10 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         sys.exit(f"ERREUR : l'exe ne démarre pas (code {r.returncode}).")
     if os.path.exists(os.path.join(donnees, "erreurs.log")):
         sys.exit("ERREUR : " + open(os.path.join(donnees, "erreurs.log"), encoding="utf-8").read())
+    essai = os.path.join(t, "essai_7zip.txt")
+    if not os.path.exists(essai):
+        sys.exit("ERREUR : l'essai de 7-Zip n'est pas allé au bout.")
+    print(open(essai, encoding="utf-8").read())
 print("Essai de démarrage : OK")
 
 # 5) Zip

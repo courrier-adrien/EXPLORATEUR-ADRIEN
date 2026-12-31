@@ -48,7 +48,7 @@ def dossier_app():
 
 
 NOM_APPLI = "EXPLORATEUR ADRIEN"
-VERSION = "1.0"          # à augmenter à chaque build (affichée dans À propos)
+VERSION = "1.1"          # à augmenter à chaque build (affichée dans À propos)
 
 
 def dossier_donnees():
@@ -2760,9 +2760,13 @@ class Principale(QMainWindow):
         haut.addWidget(image, 0, Qt.AlignTop)
         texte = QLabel(f"<b>{NOM_APPLI}</b> — version {VERSION}<br><br>"
                        "Explorateur de fichiers à 1 – 12 fenêtres.<br><br>"
+                       "Une idée d'évolution, un problème ? Écrivez-moi :<br>"
+                       "<a href='mailto:adrienmel@gmail.com'>adrienmel@gmail.com</a><br><br>"
                        "Copyright Stéphane Grannec-Besson<br>"
-                       "Licence PolyForm Noncommercial 1.0.0 (usage commercial interdit)")
+                       "Licence PolyForm Noncommercial 1.0.0 (usage commercial interdit)<br><br>"
+                       "Archives : 7-Zip, Copyright Igor Pavlov (GNU LGPL), www.7-zip.org")
         texte.setTextFormat(Qt.RichText)
+        texte.setOpenExternalLinks(True)
         haut.addWidget(texte, 1)
         lay.addLayout(haut)
         bas = QHBoxLayout()
@@ -3193,8 +3197,7 @@ class Principale(QMainWindow):
     MDP_FACTICE = "-pEXPLORATEUR_SANS_MOT_DE_PASSE"
 
     def _exe_7zip(self):
-        exe = next((c for c in (r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe")
-                    if os.path.exists(c)), None)
+        exe = contenu._exe_7zip()        # installé, ou fourni avec la version diffusée
         if exe is None:
             message(self, "7-Zip introuvable", "7-Zip n'a pas été trouvé.\n"
                     "Vérifiez qu'il est installé dans :\nC:\\Program Files\\7-Zip\\")

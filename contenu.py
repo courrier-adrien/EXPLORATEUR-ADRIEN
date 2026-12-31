@@ -52,7 +52,11 @@ EXTENSIONS = {
 ARCHIVES = {".zip", ".7z", ".rar"}
 TAILLE_MAX_ARCHIVE = 1024 * 1024 * 1024    # 1 Go
 MEMBRES_MAX = 3000                          # documents lus par archive au plus
+# 7-Zip installé sur le PC d'abord (tenu à jour par l'utilisateur), sinon celui
+# fourni dans la version diffusée (31/12/2026, demandé).
 EXES_7ZIP = (r"C:\Program Files\7-Zip\7z.exe", r"C:\Program Files (x86)\7-Zip\7z.exe")
+if getattr(sys, "frozen", False):
+    EXES_7ZIP += (os.path.join(getattr(sys, "_MEIPASS", ""), "7-Zip", "7z.exe"),)
 MDP_FACTICE = "-pEXPLORATEUR_SANS_MOT_DE_PASSE"   # 7-Zip ne demande jamais de mot de passe
 PREFIXE_TEMP = "explorateur_contenu_"
 DEBUT_MEMBRE, FIN_MEMBRE = "\u27e6", "\u27e7"     # ⟦chemin dans l'archive⟧ devant chaque document
