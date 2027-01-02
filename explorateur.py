@@ -31,14 +31,14 @@ from PySide6.QtCore import (Qt, QAbstractTableModel, QModelIndex, QTimer, QUrl,
                             QObject, QEvent)
 from PySide6.QtGui import (QColor, QFont, QPainter, QDrag, QKeySequence,
                            QShortcut, QBrush, QFontMetrics, QIcon, QAction,
-                           QImage, QImageReader, QPixmap, QPen)
+                           QImage, QImageReader, QPixmap, QPen, QCursor)
 from PySide6.QtWidgets import (QApplication, QMainWindow, QWidget, QFrame,
                                QVBoxLayout, QHBoxLayout, QTreeView, QLineEdit,
                                QLabel, QPushButton, QToolButton, QSplitter,
                                QAbstractItemView, QHeaderView, QMessageBox,
                                QStyledItemDelegate, QFileIconProvider, QMenu, QListView,
                                QDialog, QInputDialog, QListWidget, QListWidgetItem, QAbstractButton,
-                               QLayout, QSizePolicy)
+                               QLayout, QSizePolicy, QTabBar, QStyle)
 
 
 def dossier_app():
@@ -48,7 +48,7 @@ def dossier_app():
 
 
 NOM_APPLI = "EXPLORATEUR ADRIEN"
-VERSION = "1.2"          # à augmenter à chaque build (affichée dans À propos)
+VERSION = "1.3"          # à augmenter à chaque build (affichée dans À propos)
 
 
 def dossier_donnees():
@@ -1138,7 +1138,7 @@ class GestionVignettes:
         while len(self.cache) > self.MAX:
             self.cache.popitem(last=False)
         dossier = normaliser(os.path.dirname(chemin)).lower()
-        for p in self.principale.panneaux:
+        for p in self.principale.tous_panneaux():
             if p.mode_vignettes and p.chemin.lower() == dossier:
                 ligne = p.modele.ligne_de(os.path.basename(chemin))
                 if ligne >= 0:
@@ -1530,7 +1530,9 @@ class Panneau(QFrame):
 
         sm = self.vue.selectionModel()
         sm.selectionChanged.connect(self.maj_statut)
-        sm.currentChanged.connect(lambda *_: self.actif and self.principale.lateral.maj_infos(self))
+        # (chaque onglet a sa fenêtre active : seule celle de l'onglet affiché compte)
+        sm.currentChanged.connect(lambda *_: self.principale.actif is self
+                                  and self.principale.lateral.maj_infos(self))
         for v in (self.vue, self.vignettes):
             v.customContextMenuRequested.connect(self.menu_contextuel)
 
@@ -2463,20 +2465,383 @@ def creer_cadre_presse_papiers(principale):
 
 
 # ---------------------------------------------------------------------------
+# Onglets des espaces ouverts
+# ---------------------------------------------------------------------------
+
+DELAI_SURVOL_ONGLETS_MS = 150
+
+
+class BarreEspaces(QTabBar):
+    """Onglets des espaces ouverts (02/01/2027, demandé), repris tels quels de
+    TEXTE (BarreDocuments), lui-même de TABLEUR et du NAVIGATEUR : onglets
+    « élastiques » de 140 à 250 px sur une ou plusieurs lignes, grande croix
+    « × », clic du milieu pour fermer, affichage au simple survol (150 ms,
+    réglable au clic droit), glisser = fantôme + trou pour changer l'ordre."""
+
+    LARGEUR_MIN_BARRE = 220
+    LARGEUR_MIN_ONGLET = 140
+    LARGEUR_MAX_ONGLET = 250
+
+    def __init__(self, fen):
+        super().__init__()
+        self.fen = fen
+        self._rects = {}
+        self._nb_lignes = 1
+        self._hauteur_ligne = 0
+        self._en_cours = False
+        self._index_survole = -1
+        self._attente_survol = -1
+        self._presse = None             # (index, position) du clic gauche
+        self._glisse = None             # glisser en cours : index, pos, fantome, decalage, souris
+        self._rects_apercu = {}
+        self._rect_trou = None
+        self.setMouseTracking(True)
+        self.setExpanding(False)
+        self.setUsesScrollButtons(False)
+        self.setDrawBase(False)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._minuteur_survol = QTimer(self)
+        self._minuteur_survol.setSingleShot(True)
+        self._minuteur_survol.timeout.connect(self._selectionner_survol)
+
+    # -- Disposition sur plusieurs lignes ---------------------------------
+
+    def rafraichir_disposition(self):
+        self._recalculer()
+        self.updateGeometry()
+        self.update()
+
+    def _recalculer(self):
+        if self._en_cours:
+            return
+        self._en_cours = True
+        try:
+            nb = self.count()
+            if nb == 0:
+                self._rects, self._nb_lignes = {}, 1
+                self._hauteur_ligne = self.fontMetrics().height() + 16
+                return
+            hauteur = max(self.tabSizeHint(i).height() for i in range(nb))
+            rects, y = self._disposer(list(range(nb)), hauteur)
+            self._rects, self._hauteur_ligne = rects, hauteur
+            self._nb_lignes = max(1, y // hauteur)
+            if self._glisse is not None:
+                self._calculer_apercu()
+            self._placer_croix()
+        finally:
+            self._en_cours = False
+
+    def _disposer(self, cles, hauteur):
+        """Retour à la ligne comme le NAVIGATEUR : sur chaque ligne, les
+        onglets se contractent ensemble entre LARGEUR_MIN_ONGLET et
+        LARGEUR_MAX_ONGLET. Renvoie ({clé: QRect}, hauteur totale)."""
+        dispo = max(self.width(), self.LARGEUR_MIN_BARRE)
+        par_ligne = max(1, dispo // self.LARGEUR_MIN_ONGLET)
+        rects, y, i = {}, 0, 0
+        while i < len(cles):
+            ligne = cles[i:i + par_ligne]
+            largeur = int(round(max(self.LARGEUR_MIN_ONGLET, min(self.LARGEUR_MAX_ONGLET, dispo / len(ligne)))))
+            for k, cle in enumerate(ligne):
+                rects[cle] = QRect(k * largeur, y, largeur, hauteur)
+            y += hauteur
+            i += len(ligne)
+        return rects, y
+
+    def _rects_affiches(self):
+        return self._rects_apercu if self._glisse is not None else self._rects
+
+    def _placer_croix(self):
+        rects = self._rects_affiches()
+        for i in range(self.count()):
+            bouton = self.tabButton(i, QTabBar.RightSide)
+            if bouton is None:
+                continue
+            rect = rects.get(i)
+            if rect is None:            # onglet glissé : c'est son fantôme qu'on voit
+                bouton.move(-1000, -1000)
+                continue
+            taille = bouton.size()
+            bouton.move(rect.right() - taille.width() - 4, rect.top() + (rect.height() - taille.height()) // 2)
+
+    def tabAt(self, pos):
+        for i, rect in self._rects.items():
+            if rect.contains(pos):
+                return i
+        return -1
+
+    def sizeHint(self):
+        self._recalculer()
+        return QSize(self.LARGEUR_MIN_BARRE, max(self._nb_lignes, 1) * (self._hauteur_ligne or 1))
+
+    def minimumSizeHint(self):
+        return QSize(self.LARGEUR_MIN_BARRE, max(self._nb_lignes, 1) * (self._hauteur_ligne or 1))
+
+    def tabInserted(self, index):
+        super().tabInserted(index)
+        self.rafraichir_disposition()
+
+    def tabRemoved(self, index):
+        super().tabRemoved(index)
+        self.rafraichir_disposition()
+
+    def tabLayoutChange(self):
+        super().tabLayoutChange()
+        self.rafraichir_disposition()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.rafraichir_disposition()
+
+    # -- Glisser d'un onglet : aperçu « fantôme + trou » -----------------
+
+    def _calculer_apercu(self):
+        """Les autres onglets, avec un trou à la place d'arrivée."""
+        idx = self._glisse["index"]
+        autres = [i for i in range(self.count()) if i != idx]
+        pos = max(0, min(self._glisse["pos"], len(autres)))
+        self._glisse["pos"] = pos
+        cles = list(autres)
+        cles.insert(pos, "trou")
+        rects, _ = self._disposer(cles, self._hauteur_ligne or 1)
+        self._rect_trou = rects.pop("trou", None)
+        self._rects_apercu = rects
+
+    def _commencer_glisser(self, pos):
+        idx, depart = self._presse
+        rect = self._rects.get(idx)
+        if rect is None:
+            return
+        self._minuteur_survol.stop()
+        self._attente_survol = -1
+        self._glisse = {"index": idx, "pos": idx, "fantome": self.grab(rect),
+                        "decalage": depart - rect.topLeft(), "souris": pos}
+        self._calculer_apercu()
+        self._placer_croix()
+        self.update()
+
+    def _suivre_glisser(self, pos):
+        self._glisse["souris"] = pos
+        pos = QPoint(pos.x(), max(0, min(pos.y(), self.height() - 1)))
+        # Souris sur le trou : rien ne change (pas d'allers-retours)
+        if self._rect_trou is None or not self._rect_trou.contains(pos):
+            autres = [i for i in range(self.count()) if i != self._glisse["index"]]
+            vise = next(((i, r) for i, r in self._rects_apercu.items() if r.contains(pos)), None)
+            if vise is None:
+                nouvelle = len(autres)
+            else:
+                k = autres.index(vise[0])
+                nouvelle = k + 1 if pos.x() > vise[1].center().x() else k
+            if nouvelle != self._glisse["pos"]:
+                self._glisse["pos"] = nouvelle
+                self._calculer_apercu()
+                self._placer_croix()
+        self.update()
+
+    def _terminer_glisser(self):
+        self._glisse = None
+        self._rects_apercu = {}
+        self._rect_trou = None
+        self._placer_croix()
+        self.update()
+
+    # -- Dessin -------------------------------------------------------------
+
+    def paintEvent(self, ev):
+        from PySide6.QtWidgets import QStylePainter, QStyleOptionTab
+        self._placer_croix()
+        p = QStylePainter(self)
+        rects = self._rects_affiches()
+        for i in range(self.count()):
+            rect = rects.get(i)
+            if rect is None:
+                continue
+            option = QStyleOptionTab()
+            self.initStyleOption(option, i)
+            option.rect = rect
+            if i == self._index_survole and self._glisse is None:
+                option.state |= QStyle.State_MouseOver
+            else:
+                option.state &= ~QStyle.State_MouseOver
+            p.drawControl(QStyle.CE_TabBarTabShape, option)
+            gauche = rect.left() + 8
+            croix = self.tabButton(i, QTabBar.RightSide)
+            droite = croix.geometry().left() - 2 if croix is not None else rect.right() - 8
+            if droite > gauche:
+                p.setPen(QColor("black") if i == self.currentIndex() else QColor("#cccccc"))
+                texte = self.tabText(i)
+                zone = QRect(gauche, rect.top(), max(0, droite - gauche), rect.height())
+                p.drawText(zone, Qt.AlignVCenter | Qt.AlignLeft,
+                           p.fontMetrics().elidedText(texte, Qt.ElideRight, zone.width()))
+        if self._nb_lignes > 1 and self._hauteur_ligne:
+            stylo = QPen(QColor(ROUGE))
+            stylo.setWidth(4)
+            p.setPen(stylo)
+            for ligne in range(1, self._nb_lignes):
+                p.drawLine(0, ligne * self._hauteur_ligne, self.width(), ligne * self._hauteur_ligne)
+        if self._glisse is not None:
+            # Le trou d'arrivée bordé de pointillés or, puis le fantôme sous la souris
+            if self._rect_trou is not None:
+                stylo = QPen(QColor(OR))
+                stylo.setWidth(2)
+                stylo.setStyle(Qt.DashLine)
+                p.setPen(stylo)
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(self._rect_trou.adjusted(2, 3, -3, -4))
+            fantome = self._glisse["fantome"]
+            taille = fantome.deviceIndependentSize()
+            coin = self._glisse["souris"] - self._glisse["decalage"]
+            x = int(max(-taille.width() / 2, min(coin.x(), self.width() - taille.width() / 2)))
+            y = int(max(0, min(coin.y(), self.height() - taille.height())))
+            p.setOpacity(0.8)
+            p.drawPixmap(x, y, fantome)
+            p.setOpacity(1.0)
+
+    # -- Souris -------------------------------------------------------------
+
+    def _selectionner_survol(self):
+        index, self._attente_survol = self._attente_survol, -1
+        if index != -1 and self.tabAt(self.mapFromGlobal(QCursor.pos())) == index and index != self.currentIndex():
+            self.setCurrentIndex(index)
+
+    def leaveEvent(self, ev):
+        self._minuteur_survol.stop()
+        self._attente_survol = -1
+        if self._index_survole != -1:
+            self._index_survole = -1
+            self.update()
+        super().leaveEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        pos = ev.position().toPoint()
+        if self._presse is not None and ev.buttons() & Qt.LeftButton and self.count() > 1:
+            if self._glisse is None and (pos - self._presse[1]).manhattanLength() > QApplication.startDragDistance():
+                self._commencer_glisser(pos)
+            if self._glisse is not None:
+                self._suivre_glisser(pos)
+                ev.accept()
+                return
+        index = self.tabAt(pos)
+        if index != self._index_survole:
+            self._index_survole = index
+            self.update()
+        if self.fen.survol_onglets and index != -1 and index != self.currentIndex() and self._presse is None:
+            if index != self._attente_survol:
+                self._attente_survol = index
+                self._minuteur_survol.start(DELAI_SURVOL_ONGLETS_MS)
+        else:
+            self._minuteur_survol.stop()
+            self._attente_survol = -1
+        ev.accept()
+
+    def mousePressEvent(self, ev):
+        index = self.tabAt(ev.position().toPoint())
+        if ev.button() == Qt.MiddleButton:
+            if index != -1:
+                self.fen.fermer_onglet(index)
+            else:
+                self.fen.nouvel_onglet()
+            return
+        if ev.button() == Qt.LeftButton and index != -1:
+            self.setCurrentIndex(index)
+            self._presse = (index, ev.position().toPoint())
+        ev.accept()
+
+    def mouseReleaseEvent(self, ev):
+        g, self._presse = self._glisse, None
+        if g is not None:
+            self._terminer_glisser()
+            # Relâché dans la barre (avec une marge de 25 px dessus et dessous) :
+            # « pos » est la place parmi les autres onglets, donc l'indice final
+            if self.rect().adjusted(0, -25, 0, 25).contains(ev.position().toPoint()) and g["pos"] != g["index"]:
+                self.fen.deplacer_onglet(g["index"], g["pos"])
+        ev.accept()
+
+    def contextMenuEvent(self, ev):
+        index = self.tabAt(ev.pos())
+        menu = QMenu(self)
+        action = menu.addAction("Afficher un onglet au simple survol de la souris")
+        action.setCheckable(True)
+        action.setChecked(self.fen.survol_onglets)
+        action.toggled.connect(self.fen.regler_survol_onglets)
+        menu.addSeparator()
+        menu.addAction("Nouvel onglet", self.fen.nouvel_onglet)
+        if index != -1:
+            menu.addAction("Fermer cet onglet", lambda: self.fen.fermer_onglet(index))
+            if self.count() > 1:
+                menu.addAction("Fermer les autres onglets", lambda: self.fen.fermer_autres_onglets(index))
+        menu.exec(ev.globalPos())
+
+
+class EspaceOuvert:
+    """Un onglet : un espace de travail ouvert, avec ses propres fenêtres.
+    Les onglets rouverts au démarrage gardent leur état dans « attente » et ne
+    lisent leurs dossiers qu'au premier affichage (démarrage rapide)."""
+
+    def __init__(self, nom="", attente=None):
+        self.nom = nom              # nom de l'espace enregistré, ou "" (sans nom)
+        self.attente = attente
+        self.panneaux = []
+        self.actif = None
+        self.agrandi = None         # fenêtre agrandie (seule affichée), sinon None
+        self.page = QWidget()
+        self.lay_grille = QVBoxLayout(self.page)
+        self.lay_grille.setContentsMargins(0, 0, 0, 0)
+        self.grille = QSplitter(Qt.Vertical)
+        self.lay_grille.addWidget(self.grille)
+
+    def etat(self):
+        if self.attente is not None:
+            return self.attente
+        return {"fenetres": [p.etat() for p in self.panneaux],
+                "active": self.panneaux.index(self.actif) if self.actif in self.panneaux else 0,
+                "agrandi": self.panneaux.index(self.agrandi) if self.agrandi in self.panneaux else -1}
+
+    def dossiers(self):
+        if self.attente is not None:
+            return [f.get("chemin", "") for f in self.attente.get("fenetres") or []]
+        return [p.chemin for p in self.panneaux]
+
+    def libelle(self):
+        """Nom de l'espace ; sans nom : le dossier de la fenêtre active."""
+        if self.nom:
+            return self.nom
+        dossiers = self.dossiers()
+        if self.attente is not None:
+            i = self.attente.get("active", 0)
+        else:
+            i = self.panneaux.index(self.actif) if self.actif in self.panneaux else 0
+        chemin = dossiers[i] if 0 <= i < len(dossiers) else ""
+        return os.path.basename(chemin.rstrip("\\")) or chemin or "SANS NOM"
+
+
+def _de_l_onglet(attribut):
+    """Attribut de Principale qui est toujours celui de l'onglet affiché."""
+    return property(lambda self: getattr(self.onglet, attribut),
+                    lambda self, valeur: setattr(self.onglet, attribut, valeur))
+
+
+# ---------------------------------------------------------------------------
 # Fenêtre principale
 # ---------------------------------------------------------------------------
 
 class Principale(QMainWindow):
+    # Tout le reste du programme travaille sur l'onglet affiché sans s'en soucier.
+    panneaux = _de_l_onglet("panneaux")
+    actif = _de_l_onglet("actif")
+    agrandi = _de_l_onglet("agrandi")
+    grille = _de_l_onglet("grille")
+    lay_grille = _de_l_onglet("lay_grille")
+    espace_courant = _de_l_onglet("nom")
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle("EXPLORATEUR ADRIEN")
         self.theme = "blanc"
-        self.panneaux = []
-        self.actif = None
-        self.espace_courant = ""
+        self.onglet = EspaceOuvert()     # onglet affiché
+        self.onglets = [self.onglet]     # tous les espaces ouverts
+        self.survol_onglets = True
         self.operations = []
         self.lecteurs = lecteurs_presents()
-        self.agrandi = None          # fenêtre agrandie (seule affichée), sinon None
         self.tailles = {}            # chemin de dossier (minuscules) -> (taille, nb fichiers, nb dossiers)
         self.en_calcul = set()
         self.calculs = []
@@ -2554,13 +2919,47 @@ class Principale(QMainWindow):
         lh.addLayout(self.zone_lecteurs)
         self.lay_central.addWidget(self.barre_haut)
 
+        # --- onglets des espaces ouverts (comme TEXTE, TABLEUR, NAVIGATEUR) ---
+        self.cadre_onglets = QFrame()
+        self.cadre_onglets.setObjectName("cadreOnglets")
+        vo = QVBoxLayout(self.cadre_onglets)
+        vo.setContentsMargins(0, 0, 0, 4)
+        vo.setSpacing(0)
+        self.barre_onglets = BarreEspaces(self)
+        self.barre_onglets.setFocusPolicy(Qt.NoFocus)
+        police_onglets = QFont("Verdana", 9)
+        police_onglets.setBold(True)
+        self.barre_onglets.setFont(police_onglets)
+        self.barre_onglets.currentChanged.connect(self._onglet_choisi)
+        btn_plus = QPushButton("+")
+        btn_plus.setObjectName("plusOnglet")
+        btn_plus.setFixedSize(36, 28)
+        btn_plus.setFocusPolicy(Qt.NoFocus)
+        btn_plus.setToolTip("Nouvel onglet (ou clic du milieu dans le vide de la barre)")
+        btn_plus.clicked.connect(lambda: self.nouvel_onglet())
+        ligne_onglets = QHBoxLayout()
+        ligne_onglets.setContentsMargins(0, 0, 0, 0)
+        ligne_onglets.setSpacing(0)
+        ligne_onglets.addWidget(self.barre_onglets, 1)
+        ligne_onglets.addWidget(btn_plus, 0, Qt.AlignTop)
+        for haut in (True, False):
+            trait = QFrame()
+            trait.setObjectName("traitOnglets")
+            trait.setFixedHeight(4)
+            vo.addWidget(trait)
+            if haut:
+                vo.addLayout(ligne_onglets)
+        self.lay_central.addWidget(self.cadre_onglets)
+
         # --- bandeau DOSSIERS / FAVORIS à gauche + zone des fenêtres ---
         self.lateral = PanneauLateral(self)
+        # Une page par onglet, une seule visible (pas de QStackedWidget : il
+        # imposerait à tous la taille minimale de l'espace le plus chargé).
         conteneur = QWidget()
-        self.lay_grille = QVBoxLayout(conteneur)
-        self.lay_grille.setContentsMargins(0, 0, 0, 0)
-        self.grille = QSplitter(Qt.Vertical)
-        self.lay_grille.addWidget(self.grille)
+        self.zone_pages = conteneur
+        self.lay_pages = QVBoxLayout(conteneur)
+        self.lay_pages.setContentsMargins(0, 0, 0, 0)
+        self.lay_pages.addWidget(self.onglet.page)
         self.separation = QSplitter(Qt.Horizontal)
         self.separation.setHandleWidth(4)
         self.separation.setChildrenCollapsible(False)
@@ -2643,6 +3042,8 @@ class Principale(QMainWindow):
                                ("Ctrl+Shift+Left", lambda: self.deplacer_actif(-1)),
                                ("Ctrl+Shift+Right", lambda: self.deplacer_actif(1)),
                                ("Ctrl+S", self.enregistrer_espace),
+                               ("Ctrl+Tab", lambda: self.onglet_voisin(1)),
+                               ("Ctrl+Shift+Tab", lambda: self.onglet_voisin(-1)),
                                ("Alt+Return", lambda: self.actif and self.actif.proprietes()),
                                ("Ctrl+F", lambda: self.ouvrir_recherche())):
             QShortcut(QKeySequence(touche), self, activated=action)
@@ -2672,9 +3073,20 @@ class Principale(QMainWindow):
                            f"QSplitter::handle {{ background-color: {t['fond_appli']}; }}")
         for barre in (self.barre_haut, self.barre_bas):
             barre.setStyleSheet(f"QFrame {{ background-color: {t['fond_appli']}; }}" + STYLE_BOUTON)
+        self.cadre_onglets.setStyleSheet(f"""
+            QFrame#cadreOnglets {{ background-color: {t['fond_appli']}; }}
+            QFrame#traitOnglets {{ background-color: {ROUGE}; }}
+            QTabBar::tab {{ background-color: #3a3a3a; color: #cccccc; padding: 2px 14px;
+                font-family: Verdana; font-size: 9px; font-weight: bold;
+                border: none; border-right: 4px solid {ROUGE}; margin-right: 2px; }}
+            QTabBar::tab:selected {{ background-color: {OR}; color: black; }}
+            QTabBar::tab:hover:!selected {{ background-color: #4a4a4a; }}
+            QPushButton#plusOnglet {{ background-color: #3a3a3a; color: white; border: none; padding: 0px;
+                font-family: Verdana; font-size: 20px; font-weight: bold; }}
+            QPushButton#plusOnglet:hover {{ background-color: {OR}; color: black; }}""")
         self.btn_theme.setText("THÈME")
         self.btn_theme.setToolTip("Basculer entre listes blanches et listes sombres")
-        for p in self.panneaux:
+        for p in self.tous_panneaux():
             p.appliquer_theme()
             p.vue.viewport().update()
         if self.fenetre_recherche is not None:
@@ -2840,6 +3252,7 @@ class Principale(QMainWindow):
         nom = self.espace_courant or "EXPLORATEUR"
         chemin = self.actif.chemin if self.actif is not None and self.actif in self.panneaux else ""
         self.setWindowTitle(f"{nom}   —   {chemin}" if chemin else nom)
+        self._maj_onglets()
 
     def fenetre_a_change(self, panneau):
         if panneau is self.actif:
@@ -2903,7 +3316,7 @@ class Principale(QMainWindow):
 
     def _rafraichir_dossier(self, chemin):
         parent = normaliser(os.path.dirname(chemin.rstrip("\\"))).lower()
-        for p in self.panneaux:
+        for p in self.tous_panneaux():
             if p.chemin.lower() == parent:
                 ligne = p.modele.ligne_de(os.path.basename(chemin.rstrip("\\")))
                 if ligne >= 0:
@@ -3084,7 +3497,7 @@ class Principale(QMainWindow):
             b.setToolTip(f"{lettre}:\\  {nom}" if nom else f"{lettre}:\\")
             b.clicked.connect(lambda _=False, l=lettre: self.aller_lecteur(l))
             self.zone_lecteurs.addWidget(b)
-        for p in self.panneaux:
+        for p in self.tous_panneaux():
             p.maj_lecteurs(presents)
         self.lateral.arbre.viewport().update()
 
@@ -3154,7 +3567,7 @@ class Principale(QMainWindow):
             self.operations.remove(th)
         th.wait()
         th.deleteLater()
-        for p in self.panneaux:
+        for p in self.tous_panneaux():
             p.minuterie.start()
         # Fin de copie / déplacement : le même son qu'ACB, le « Bip par défaut »
         # de Windows (ACB appelle MessageBeep(0)). Rien si l'opération a été annulée.
@@ -3400,7 +3813,7 @@ class Principale(QMainWindow):
             if code >= 2:
                 message(self, "Chiffrer", f"7-Zip n'a pas pu créer « {nom} » (code {code}).")
                 return
-            if panneau in self.panneaux:
+            if panneau in self.tous_panneaux():
                 panneau.relire(selectionner=nom)
             message(self, "Chiffrer",
                     f"« {nom} » est créé et protégé par le mot de passe.\n\n"
@@ -3520,7 +3933,7 @@ class Principale(QMainWindow):
                     self.archives_origine.pop(c.lower(), None)
                 except OSError as err:
                     restes.append(f"{os.path.basename(c)} : {err}")
-            if panneau in self.panneaux:
+            if panneau in self.tous_panneaux():
                 panneau.relire(selectionner=nom_archive)
             if restes:
                 message(self, "Rechiffrer", f"« {nom_archive} » est à jour, mais ceci n'a pas pu "
@@ -3554,15 +3967,14 @@ class Principale(QMainWindow):
 
     # --- espaces de travail -------------------------------------------------
     def etat(self):
-        return {"fenetres": [p.etat() for p in self.panneaux],
-                "active": self.panneaux.index(self.actif) if self.actif in self.panneaux else 0,
-                "agrandi": self.panneaux.index(self.agrandi) if self.agrandi in self.panneaux else -1}
+        return self.onglet.etat()
 
     def appliquer_etat(self, etat):
         fenetres = etat.get("fenetres") or [{"chemin": "C:\\"}]
         for p in self.panneaux:
             p.setParent(None)
             p.deleteLater()
+        self.onglet.attente = None
         self.panneaux = []
         self.actif = None
         self.agrandi = None
@@ -3574,7 +3986,151 @@ class Principale(QMainWindow):
         self.disposer()
         i = min(etat.get("active", 0), len(self.panneaux) - 1)
         cible = self.panneaux[i] if self.panneaux[i] in self.visibles() else self.visibles()[0]
-        QTimer.singleShot(0, cible.activer)
+        self.definir_actif(cible)
+        QTimer.singleShot(0, self._activer_onglet)
+
+    # --- onglets (un espace ouvert par onglet, 02/01/2027, demandé) ----------
+    def tous_panneaux(self):
+        """Les fenêtres de tous les onglets, affichés ou non."""
+        return [p for o in self.onglets for p in o.panneaux]
+
+    def _activer_onglet(self):
+        """Clavier dans la fenêtre active de l'onglet affiché."""
+        if self.actif in self.panneaux:
+            self.actif.activer()
+
+    def montrer_onglet(self, onglet):
+        if onglet is self.onglet or onglet not in self.onglets:
+            return
+        ancien = self.onglet
+        self.zone_pages.setUpdatesEnabled(False)
+        try:
+            self.onglet = onglet
+            if onglet.attente is not None:
+                self.appliquer_etat(onglet.attente)
+            onglet.page.show()
+            visibles = self.visibles()
+            cible = self.actif if self.actif in visibles else visibles[0]
+            self.definir_actif(cible)
+            # Le clavier passe dans le nouvel onglet AVANT de cacher l'ancien,
+            # sinon Qt le donnerait à un autre bouton.
+            cible.activer()
+            ancien.page.hide()
+        finally:
+            self.zone_pages.setUpdatesEnabled(True)
+        self.maj_espaces()
+
+    def _ajouter_onglet(self, nom, etat):
+        """Nouvel onglet au bout de la barre, montré aussitôt."""
+        o = EspaceOuvert(nom, etat)
+        o.page.hide()
+        self.lay_pages.addWidget(o.page)
+        self.onglets.append(o)
+        self.montrer_onglet(o)
+
+    def nouvel_onglet(self):
+        """Onglet sans nom, une fenêtre sur le dossier de la fenêtre active."""
+        self._ajouter_onglet("", {"fenetres": [{"chemin": self.actif.chemin if self.actif else "C:\\"}]})
+
+    def fermer_onglet(self, i):
+        if not 0 <= i < len(self.onglets):
+            return
+        o = self.onglets[i]
+        if len(self.onglets) == 1:
+            if not o.nom and len(o.panneaux) == 1:
+                return                  # déjà un onglet neuf : rien à fermer
+            self.nouvel_onglet()        # toujours au moins un onglet
+        elif o is self.onglet:
+            self.montrer_onglet(self.onglets[i + 1] if i + 1 < len(self.onglets) else self.onglets[i - 1])
+        self.onglets.remove(o)
+        for p in o.panneaux:
+            p.minuterie.stop()
+            p.setParent(None)
+            p.deleteLater()
+        o.panneaux, o.actif, o.agrandi = [], None, None
+        self.lay_pages.removeWidget(o.page)
+        o.page.deleteLater()
+        self._maj_onglets()
+
+    def fermer_autres_onglets(self, i):
+        garder = self.onglets[i]
+        self.montrer_onglet(garder)
+        for o in list(self.onglets):
+            if o is not garder:
+                self.fermer_onglet(self.onglets.index(o))
+
+    def deplacer_onglet(self, depuis, vers):
+        """Onglet glissé à la souris : il change de place."""
+        if 0 <= depuis < len(self.onglets) and 0 <= vers < len(self.onglets):
+            self.onglets.insert(vers, self.onglets.pop(depuis))
+            self._maj_onglets()
+
+    def onglet_voisin(self, sens):
+        self.montrer_onglet(self.onglets[(self.onglets.index(self.onglet) + sens) % len(self.onglets)])
+
+    def regler_survol_onglets(self, actif):
+        self.survol_onglets = bool(actif)
+
+    def _onglet_choisi(self, i):
+        if 0 <= i < len(self.onglets):
+            self.montrer_onglet(self.onglets[i])
+
+    def _maj_onglets(self):
+        """Onglets refaits d'après la liste des espaces ouverts."""
+        barre = self.barre_onglets
+        barre.blockSignals(True)
+        while barre.count() > len(self.onglets):
+            barre.removeTab(barre.count() - 1)
+        for i, o in enumerate(self.onglets):
+            nom = o.libelle()
+            texte = nom if len(nom) <= 28 else nom[:16] + "…" + nom[-11:]
+            if i >= barre.count():
+                barre.addTab(texte)
+            elif barre.tabText(i) != texte:
+                barre.setTabText(i, texte)
+            barre.setTabToolTip(i, "\n".join([nom if o.nom else "Espace sans nom (Ctrl+S pour l'enregistrer)"]
+                                             + o.dossiers()))
+            selectionne = o is self.onglet
+            ancien = barre.tabButton(i, QTabBar.RightSide)
+            if ancien is None or ancien.property("selectionne") != selectionne or ancien.property("onglet") != str(id(o)):
+                barre.setTabButton(i, QTabBar.RightSide, self._croix_onglet(o, selectionne))
+                if ancien is not None:
+                    ancien.hide()
+                    ancien.deleteLater()
+        barre.setCurrentIndex(self.onglets.index(self.onglet))
+        barre.blockSignals(False)
+        barre.rafraichir_disposition()
+
+    def _croix_onglet(self, onglet, selectionne):
+        """Grande croix « × » de TEXTE, TABLEUR et du NAVIGATEUR : blanche,
+        noire sur l'onglet affiché (fond or)."""
+        bouton = QPushButton("×")
+        bouton.setFlat(True)
+        bouton.setCursor(Qt.PointingHandCursor)
+        bouton.setFixedSize(28, 28)
+        bouton.setFocusPolicy(Qt.NoFocus)
+        bouton.setToolTip("Fermer cet onglet (ou clic du milieu sur l'onglet)\n"
+                          "L'espace enregistré reste dans la barre du bas")
+        couleur, survol = ("black", "#552222") if selectionne else ("white", "#ff8888")
+        bouton.setStyleSheet(f"QPushButton {{ background: transparent; color: {couleur}; border: none;"
+                             " font-family: Verdana; font-size: 24px; font-weight: bold;"
+                             f" padding: 0px; min-width: 0px; }} QPushButton:hover {{ color: {survol}; }}")
+        bouton.clicked.connect(lambda _=False, o=onglet: o in self.onglets
+                               and self.fermer_onglet(self.onglets.index(o)))
+        conteneur = QWidget()
+        conteneur.setStyleSheet("background: transparent;")
+        conteneur.setProperty("selectionne", selectionne)
+        conteneur.setProperty("onglet", str(id(onglet)))
+        lay = QHBoxLayout(conteneur)
+        lay.setContentsMargins(0, 0, 6, 0)
+        lay.setSpacing(0)
+        lay.addWidget(bouton)
+        conteneur.setFixedSize(34, 28)
+        return conteneur
+
+    def onglet_de(self, nom):
+        """L'onglet où cet espace est ouvert, ou None."""
+        return next((o for o in self.onglets if o.nom == nom), None) if nom else None
 
     def liste_espaces(self):
         try:
@@ -3608,7 +4164,8 @@ class Principale(QMainWindow):
             b = QPushButton(nom)
             if nom == self.espace_courant:
                 b.setStyleSheet(STYLE_BOUTON_OR)
-            b.setToolTip("Clic : charger cet espace de travail\nClic droit : mettre à jour, renommer, supprimer")
+            b.setToolTip("Clic : ouvrir cet espace dans un onglet (ou montrer le sien)\n"
+                         "Sur l'espace affiché (en or) : le remettre comme enregistré\nClic droit : mettre à jour, renommer, supprimer")
             b.clicked.connect(lambda _=False, n=nom: self.charger_espace(n))
             b.setContextMenuPolicy(Qt.CustomContextMenu)
             b.customContextMenuRequested.connect(lambda pos, n=nom, bt=b: self.menu_espace(n, bt, pos))
@@ -3667,15 +4224,23 @@ class Principale(QMainWindow):
         return os.path.join(DOSSIER_ESPACES, nom + ".json")
 
     def charger_espace(self, nom):
+        """Déjà ouvert dans un autre onglet : on montre cet onglet. Espace
+        affiché : remis comme enregistré. Sinon : nouvel onglet."""
+        ouvert = self.onglet_de(nom)
+        if ouvert is not None and ouvert is not self.onglet:
+            self.montrer_onglet(ouvert)
+            return
         try:
             with open(self._fichier_espace(nom), encoding="utf-8") as f:
                 etat = json.load(f)
         except (OSError, ValueError) as err:
             message(self, "Espace de travail", f"Impossible de lire « {nom} » :\n{err}")
             return
-        self.espace_courant = nom
-        self.appliquer_etat(etat)
-        self.maj_espaces()
+        if ouvert is None:
+            self._ajouter_onglet(nom, etat)
+        else:
+            self.appliquer_etat(etat)
+            self.maj_espaces()
 
     def _ecrire_espace(self, nom):
         with open(self._fichier_espace(nom), "w", encoding="utf-8") as f:
@@ -3701,6 +4266,9 @@ class Principale(QMainWindow):
         except OSError as err:
             message(self, "Espace de travail", f"Enregistrement impossible :\n{err}")
             return
+        ancien = self.onglet_de(nom)
+        if ancien is not None:
+            ancien.nom = ""          # espace remplacé : son ancien onglet n'a plus de nom
         self.espace_courant = nom
         self.maj_espaces()
 
@@ -3712,6 +4280,9 @@ class Principale(QMainWindow):
         menu.exec(bouton.mapToGlobal(pos))
 
     def _maj_espace(self, nom):
+        # Ouvert dans un autre onglet : ce sont SES fenêtres qu'on enregistre.
+        if self.onglet_de(nom) is not None:
+            self.montrer_onglet(self.onglet_de(nom))
         if QMessageBox.question(self, "Espace de travail",
                                 f"Remplacer « {nom} » par les fenêtres actuelles ?") == QMessageBox.Yes:
             self._ecrire_espace(nom)
@@ -3728,8 +4299,8 @@ class Principale(QMainWindow):
         except OSError as err:
             message(self, "Espace de travail", f"Impossible de renommer :\n{err}")
             return
-        if self.espace_courant == nom:
-            self.espace_courant = nouveau
+        if self.onglet_de(nom) is not None:
+            self.onglet_de(nom).nom = nouveau
         self.maj_espaces()
 
     def _supprimer_espace(self, nom):
@@ -3741,8 +4312,8 @@ class Principale(QMainWindow):
             os.remove(self._fichier_espace(nom))
         except OSError:
             pass
-        if self.espace_courant == nom:
-            self.espace_courant = ""
+        if self.onglet_de(nom) is not None:
+            self.onglet_de(nom).nom = ""
         self.maj_espaces()
 
     # --- session (rouverte au démarrage) -------------------------------------
@@ -3753,11 +4324,24 @@ class Principale(QMainWindow):
         except (OSError, ValueError):
             session = {}
         self.theme = session.get("theme", "blanc") if session.get("theme") in THEMES else "blanc"
-        self.espace_courant = session.get("espace", "")
+        self.survol_onglets = session.get("survol_onglets", True) is not False
         depart = "C:\\ADRIEN" if os.path.isdir("C:\\ADRIEN") else "C:\\"
         if getattr(sys, 'frozen', False):
             depart = os.path.expanduser("~")
-        self.appliquer_etat(session.get("etat") or {"fenetres": [{"chemin": depart}]})
+        # « espace » et « etat » : l'onglet affiché (seuls présents dans les
+        # sessions d'avant les onglets). Les autres attendent d'être montrés.
+        self.espace_courant = session.get("espace", "")
+        etat = session.get("etat") or {"fenetres": [{"chemin": depart}]}
+        liste = session.get("onglets") or []
+        rang = session.get("onglet_actif", 0)
+        if 0 <= rang < len(liste):
+            for i, d in enumerate(liste):
+                if i != rang:
+                    o = EspaceOuvert(d.get("espace", ""), d.get("etat") or {})
+                    o.page.hide()
+                    self.lay_pages.addWidget(o.page)
+                    self.onglets.insert(i, o)
+        self.appliquer_etat(etat)
         geo = session.get("geometrie")
         if geo:
             self.restoreGeometry(QByteArray.fromHex(geo.encode()))
@@ -3788,6 +4372,9 @@ class Principale(QMainWindow):
         try:
             with open(FICHIER_SESSION, "w", encoding="utf-8") as f:
                 json.dump({"theme": self.theme, "espace": self.espace_courant, "etat": self.etat(),
+                           "onglets": [{"espace": o.nom, "etat": o.etat()} for o in self.onglets],
+                           "onglet_actif": self.onglets.index(self.onglet),
+                           "survol_onglets": self.survol_onglets,
                            "geometrie": bytes(self.saveGeometry().toHex().data()).decode()},
                           f, ensure_ascii=False, indent=1)
         except OSError:

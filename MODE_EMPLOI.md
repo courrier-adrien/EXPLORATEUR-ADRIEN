@@ -18,7 +18,7 @@ Rien d'autre à installer : [7-Zip](https://www.7-zip.org/), qui sert à ouvrir 
 
 | Endroit | Contenu |
 |---|---|
-| **En haut** | les boutons du programme et, à droite, les disques |
+| **En haut** | les boutons du programme et, à droite, les disques ; dessous, un onglet par espace ouvert |
 | **À gauche** | le bandeau DOSSIERS / FAVORIS, avec un encadré rouge qui décrit l'élément sélectionné |
 | **Au centre** | vos fenêtres ; celle qui est active a un titre **or**, les autres un titre rouge |
 | **En bas** | les espaces de travail, COPIER … SUPPRIMER, ENREGISTRER L'ESPACE et FERMER |
@@ -70,10 +70,12 @@ Onglet **DOSSIERS** : l'arborescence des disques, qui suit la fenêtre active.
 Un espace de travail retient vos fenêtres : leurs dossiers, leur ordre, leurs colonnes.
 
 - **ENREGISTRER L'ESPACE** (Ctrl+S) : donnez-lui un nom, il devient un bouton en bas.
-- Un clic sur ce bouton rouvre l'espace. Le bouton de l'espace ouvert est en or.
+- Un clic sur ce bouton ouvre l'espace dans un **onglet**, en haut. Plusieurs espaces restent ainsi ouverts en même temps.
+- Le bouton de l'espace affiché est en or. Un clic dessus remet l'espace comme il a été enregistré.
+- Onglets : s'arrêter dessus ou cliquer les affiche ; **×** ou clic du milieu les ferme (l'espace enregistré reste en bas) ; **+** en ajoute un ; les glisser change leur ordre. Le clic droit permet de couper l'affichage au survol.
 - Clic droit sur le bouton : mettre à jour, renommer, supprimer.
 
-Au démarrage, le programme rouvre les fenêtres de la dernière fois.
+Au démarrage, le programme rouvre les onglets de la dernière fois.
 
 ## 8. Recherche
 
@@ -157,6 +159,7 @@ Un fichier plus ancien dans A ne remplace jamais un fichier plus récent dans B.
 | Ctrl+Maj+← / → | déplacer la fenêtre active dans l'ordre |
 | Ctrl+R | ranger |
 | Ctrl+S | enregistrer l'espace de travail |
+| Ctrl+Tab / Ctrl+Maj+Tab | onglet suivant / précédent |
 | Ctrl+F | recherche |
 | Alt+Entrée | propriétés |
 

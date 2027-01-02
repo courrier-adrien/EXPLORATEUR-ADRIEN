@@ -6,7 +6,7 @@ Un explorateur de fichiers pour Windows qui affiche **de 1 à 12 dossiers côte 
 
 Pour Windows 10 et 11. Gratuit, sans installation, sans publicité.
 
-- **Espaces de travail** : un clic rouvre toutes vos fenêtres
+- **Espaces de travail** en onglets : un clic rouvre toutes vos fenêtres, et plusieurs espaces restent ouverts en même temps
 - **Recherche** dans les noms, ou dans le texte des documents (PDF, Word, Excel, mails…)
 - **Vignettes** et images en plein écran
 - **Sauvegarde** d'un dossier vers un autre, avec simulation avant toute copie
